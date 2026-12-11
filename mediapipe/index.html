@@ -511,7 +511,7 @@
 
   <div id="toast"></div>
   <div id="cam-box">
-    <video id="video" autoplay playsinline muted></video>
+    <video id="video" autoplay playsinline webkit-playsinline="true" x5-playsinline="true" muted></video>
     <canvas id="hand-canvas" width="128" height="96"></canvas>
   </div>
 
@@ -2901,29 +2901,58 @@
 
       btnCamera.textContent = '启动中…';
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: 'user' },
-            width: { ideal: 640 },
-            height: { ideal: 480 }
-          },
-          audio: false
-        });
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+          throw new Error('SECURE_CONTEXT_OR_UNSUPPORTED');
+        }
+        let stream = null;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: 'user' },
+              width: { ideal: 640 },
+              height: { ideal: 480 }
+            },
+            audio: false
+          });
+        } catch (firstErr) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false
+          });
+        }
         videoEl.srcObject = stream;
-        await videoEl.play();
-        if (!(videoEl.videoWidth > 0 && videoEl.videoHeight > 0)) {
+        videoEl.muted = true;
+        try {
+          await videoEl.play();
+        } catch (playErr) {
+          // 某些浏览器需在元数据就绪后再触发 play()
+        }
+        if (!(videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0)) {
           await new Promise((resolve) => {
-            const onReady = () => {
-              if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
-                videoEl.removeEventListener('loadedmetadata', onReady);
-                videoEl.removeEventListener('canplay', onReady);
-                clearTimeout(timer);
-                resolve();
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              videoEl.removeEventListener('loadedmetadata', checkReady);
+              videoEl.removeEventListener('canplay', checkReady);
+              videoEl.removeEventListener('playing', checkReady);
+              clearInterval(poll);
+              clearTimeout(timer);
+              resolve();
+            };
+            const checkReady = () => {
+              if (videoEl.paused) {
+                videoEl.play().catch(() => {});
+              }
+              if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+                finish();
               }
             };
-            const timer = setTimeout(resolve, 1500);
-            videoEl.addEventListener('loadedmetadata', onReady);
-            videoEl.addEventListener('canplay', onReady);
+            const poll = setInterval(checkReady, 80);
+            const timer = setTimeout(finish, 2500);
+            videoEl.addEventListener('loadedmetadata', checkReady);
+            videoEl.addEventListener('canplay', checkReady);
+            videoEl.addEventListener('playing', checkReady);
           });
         }
         camBox.style.display = 'block';
@@ -3031,6 +3060,9 @@
 
         const detectLoop = async (tNow) => {
           if (!cameraActive) return;
+          if (videoEl.paused && videoEl.srcObject) {
+            videoEl.play().catch(() => {});
+          }
           if (!lastGesture || lastGesture === 'NONE') {
             drawHandOverlay(null, 'NONE');
           }
@@ -3047,8 +3079,28 @@
         };
         requestAnimationFrame(detectLoop);
       } catch (err) {
+        cameraActive = false;
+        if (videoEl && videoEl.srcObject) {
+          try { videoEl.srcObject.getTracks().forEach(t => t.stop()); } catch (e) {}
+          videoEl.srcObject = null;
+        }
+        camBox.style.display = 'none';
+        syncGestureHintVisibility(false);
+        btnCamera.classList.remove('active');
         btnCamera.textContent = '开启手势';
-        showToast('未获取到摄像头权限，可使用左侧按钮或鼠标交互');
+        const errName = (err && err.name) || '';
+        const errMsg = (err && err.message) || '';
+        if (errMsg === 'SECURE_CONTEXT_OR_UNSUPPORTED' || !window.isSecureContext) {
+          showToast('摄像头需在 HTTPS 或本地安全环境下开启', 3600);
+        } else if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          showToast('摄像头权限被拒绝，请在浏览器设置中允许相机权限', 3600);
+        } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+          showToast('摄像头正被其他应用占用，请关闭后重试', 3600);
+        } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+          showToast('未检测到可用摄像头设备', 3600);
+        } else {
+          showToast('摄像头启动失败，可使用左侧按钮或鼠标交互', 3600);
+        }
       }
     });
 
